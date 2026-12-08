@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import io.kamel.image.KamelImage
 import io.kamel.image.asyncPainterResource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -97,6 +98,7 @@ fun App(configurationStore: ConfigurationStore) {
     var updateError by remember { mutableStateOf<String?>(null) }
     var isCheckingForUpdate by remember { mutableStateOf(false) }
     var isInstallingUpdate by remember { mutableStateOf(false) }
+    var backgroundArticleRetry by remember { mutableStateOf<Job?>(null) }
     val lazyGridState: LazyGridState = rememberLazyGridState()
     val previousVisibleIndex = remember { mutableStateOf<Int?>(null) }
 
@@ -134,6 +136,8 @@ fun App(configurationStore: ConfigurationStore) {
         includeRead: Boolean,
         refreshServer: Boolean,
     ) {
+        backgroundArticleRetry?.cancel()
+        backgroundArticleRetry = null
         isRefreshing = true
         refreshError = null
         readError = null
@@ -155,10 +159,21 @@ fun App(configurationStore: ConfigurationStore) {
                             .map { ArticleListEntry(it) }
                     } catch (exception: CancellationException) {
                         throw exception
-                    } catch (exception: Exception) {
-                        refreshError = "Miniflux accepted the background refresh, but the follow-up article-list request failed. " +
-                            "${formatMinifluxError(exception, "Could not refresh articles.")} " +
-                            "Previously loaded articles are still available."
+                    } catch (_: Exception) {
+                        backgroundArticleRetry = scope.launch {
+                            delay(BACKGROUND_ARTICLE_RETRY_DELAY_MILLIS)
+                            if (configuration != configurationToLoad || showAllArticles != includeRead) {
+                                return@launch
+                            }
+                            try {
+                                articleEntries = api.loadArticles(configurationToLoad, includeRead)
+                                    .map { ArticleListEntry(it) }
+                            } catch (retryException: CancellationException) {
+                                throw retryException
+                            } catch (_: Exception) {
+                                // Keep background retry failures quiet; manual refresh remains available.
+                            }
+                        }
                     }
                 }
             } else {
@@ -588,6 +603,8 @@ fun App(configurationStore: ConfigurationStore) {
         }
     }
 }
+
+private const val BACKGROUND_ARTICLE_RETRY_DELAY_MILLIS = 3 * 60 * 1000L
 
 @Composable
 private fun ArticleTile(
